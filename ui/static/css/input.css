@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 @source "../../templates";
+@source "../js";
 
 /* Tipografía del sitio viejo (Geist, auto-hospedada, variable) */
 @font-face {

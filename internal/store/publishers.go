@@ -87,9 +87,16 @@ func (s *Store) GetOrCreatePublisher(ctx context.Context, name string) (*Publish
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
+	name = CleanName(name)
+
+	// Igual que con los autores: sin distinguir mayúsculas, acentos ni
+	// espacios, y si hay duplicados, la que tiene más libros.
 	var p Publisher
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, name, slug FROM publishers WHERE name = $1`, name,
+		SELECT p.id, p.name, p.slug FROM publishers p
+		WHERE `+foldSQL("p.name")+` = `+foldSQL("$1")+`
+		ORDER BY (SELECT count(*) FROM books b WHERE b.pub_id = p.id) DESC, p.id
+		LIMIT 1`, name,
 	).Scan(&p.ID, &p.Name, &p.Slug)
 	if err == nil {
 		return &p, nil
@@ -196,4 +203,32 @@ func (s *Store) GetPublisherBySlug(ctx context.Context, slug string) (*Publisher
 		return nil, err
 	}
 	return &p, nil
+}
+
+// PublisherChoice es una editorial existente para el autocompletado.
+type PublisherChoice struct {
+	Name  string `json:"n"`
+	Books int    `json:"b"`
+}
+
+// ListPublisherChoices devuelve todas las editoriales con su número de libros.
+func (s *Store) ListPublisherChoices(ctx context.Context) ([]PublisherChoice, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT p.name, (SELECT count(*) FROM books b WHERE b.pub_id = p.id)
+		FROM publishers p ORDER BY p.name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PublisherChoice{}
+	for rows.Next() {
+		var c PublisherChoice
+		if err := rows.Scan(&c.Name, &c.Books); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }

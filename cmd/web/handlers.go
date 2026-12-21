@@ -127,9 +127,16 @@ func (app *application) bookDetailHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if r.Method == http.MethodGet && book.Filename != "" && app.countable(r) {
+		app.bookViews.add(book.Filename)
+	}
+
 	data := app.newTemplateData(r)
 	data.Book = book
 	data.Files = app.bookFiles(book.Filename)
+	if data.IsAuthenticated {
+		data.BookStats = app.bookStats(r, book, data.Files)
+	}
 	if book.Description != "" {
 		data.MetaDescription = truncate(book.Description, 158)
 	} else {

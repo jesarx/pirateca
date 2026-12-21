@@ -42,37 +42,55 @@
       {{with index $f.Errors "short_title"}}<p class="mt-1 text-xs text-red-600">{{.}}</p>{{end}}
     </div>
 
-    <div class="grid grid-cols-2 gap-4">
-      <div>
-        <label for="author_last_name" class="mb-1 block text-sm font-semibold">Apellido del autor *</label>
-        <input type="text" name="author_last_name" id="author_last_name" value="{{$f.AuthorLastName}}" required
-          class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm focus:border-gray-500 focus:outline-none">
-        {{with index $f.Errors "author_last_name"}}<p class="mt-1 text-xs text-red-600">{{.}}</p>{{end}}
-      </div>
-      <div>
-        <label for="author_name" class="mb-1 block text-sm font-semibold">Nombre del autor</label>
-        <input type="text" name="author_name" id="author_name" value="{{$f.AuthorName}}"
-          class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm focus:border-gray-500 focus:outline-none">
-      </div>
-      <div>
-        <label for="author2_last_name" class="mb-1 block text-sm font-semibold">Apellido del 2º autor</label>
-        <input type="text" name="author2_last_name" id="author2_last_name" value="{{$f.Author2LastNm}}"
-          class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm focus:border-gray-500 focus:outline-none">
-        {{with index $f.Errors "author2_last_name"}}<p class="mt-1 text-xs text-red-600">{{.}}</p>{{end}}
-      </div>
-      <div>
-        <label for="author2_name" class="mb-1 block text-sm font-semibold">Nombre del 2º autor</label>
-        <input type="text" name="author2_name" id="author2_name" value="{{$f.Author2Name}}"
-          class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm focus:border-gray-500 focus:outline-none">
-      </div>
-    </div>
+    <fieldset class="rounded border border-gray-300 bg-gray-50 p-4">
+      <legend class="px-1 text-sm font-semibold">Autores</legend>
+      <p class="mb-3 text-xs text-gray-500">Escribe el apellido y elige de la lista para usar un autor que ya existe. Si no está, se creará.</p>
 
-    <div class="grid grid-cols-2 gap-4">
+      <p class="mb-1 text-xs font-semibold tracking-wide text-gray-600 uppercase">Autor principal</p>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label for="author_last_name" class="mb-1 block text-sm font-semibold">Apellido(s) *</label>
+          <input type="text" name="author_last_name" id="author_last_name" value="{{$f.AuthorLastName}}" required
+            list="authors-list" autocomplete="off" placeholder="García Márquez"
+            class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm focus:border-gray-500 focus:outline-none bg-white">
+          {{with index $f.Errors "author_last_name"}}<p class="mt-1 text-xs text-red-600">{{.}}</p>{{end}}
+        </div>
+        <div>
+          <label for="author_name" class="mb-1 block text-sm font-semibold">Nombre(s)</label>
+          <input type="text" name="author_name" id="author_name" value="{{$f.AuthorName}}" autocomplete="off" placeholder="Gabriel"
+            class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm focus:border-gray-500 focus:outline-none bg-white">
+        </div>
+      </div>
+      <div id="author-status" aria-live="polite"></div>
+
+      <p class="mt-4 mb-1 text-xs font-semibold tracking-wide text-gray-600 uppercase">Segundo autor <span class="font-normal normal-case">(opcional)</span></p>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label for="author2_last_name" class="mb-1 block text-sm font-semibold">Apellido(s)</label>
+          <input type="text" name="author2_last_name" id="author2_last_name" value="{{$f.Author2LastNm}}"
+            list="authors-list" autocomplete="off"
+            class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm focus:border-gray-500 focus:outline-none bg-white">
+          {{with index $f.Errors "author2_last_name"}}<p class="mt-1 text-xs text-red-600">{{.}}</p>{{end}}
+        </div>
+        <div>
+          <label for="author2_name" class="mb-1 block text-sm font-semibold">Nombre(s)</label>
+          <input type="text" name="author2_name" id="author2_name" value="{{$f.Author2Name}}" autocomplete="off"
+            class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm focus:border-gray-500 focus:outline-none bg-white">
+        </div>
+      </div>
+      <div id="author2-status" aria-live="polite"></div>
+      <datalist id="authors-list"></datalist>
+    </fieldset>
+
+    <div class="grid gap-4 sm:grid-cols-[1fr_8rem]">
       <div>
         <label for="publisher_name" class="mb-1 block text-sm font-semibold">Editorial *</label>
         <input type="text" name="publisher_name" id="publisher_name" value="{{$f.PublisherName}}" required
+          list="publishers-list" autocomplete="off"
           class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm focus:border-gray-500 focus:outline-none">
+        <datalist id="publishers-list"></datalist>
         {{with index $f.Errors "publisher_name"}}<p class="mt-1 text-xs text-red-600">{{.}}</p>{{end}}
+        <div id="publisher-status" aria-live="polite"></div>
       </div>
       <div>
         <label for="year" class="mb-1 block text-sm font-semibold">Año *</label>
@@ -84,9 +102,11 @@
 
     <div>
       <label for="tags" class="mb-1 block text-sm font-semibold">Etiquetas * <span class="font-normal text-gray-500">(separadas por coma, 1 a 5)</span></label>
-      <input type="text" name="tags" id="tags" value="{{$f.TagsRaw}}" required placeholder="filosofía, historia"
+      <input type="text" name="tags" id="tags" value="{{$f.TagsRaw}}" required placeholder="filosofía, historia" autocomplete="off"
         class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm focus:border-gray-500 focus:outline-none">
       {{with index $f.Errors "tags"}}<p class="mt-1 text-xs text-red-600">{{.}}</p>{{end}}
+      <div id="tags-status" class="mt-1.5 flex flex-wrap items-center gap-1" aria-live="polite"></div>
+      <div id="tags-suggest" class="mt-1.5 flex flex-wrap items-center gap-1"></div>
     </div>
 
     <div>
@@ -168,6 +188,8 @@
   {{end}}
 </section>
 
+{{with .FormOptions}}<script id="book-form-options" type="application/json">{{.}}</script>{{end}}
+<script src="/static/js/book-form.js?v={{.CSSVersion}}"></script>
 <script>
 (function () {
   var btn = document.getElementById('isbn-lookup');
@@ -214,8 +236,9 @@
       if (set('year', data.year)) filled++;
       if (set('pages', data.pages)) filled++;
       if (set('description', data.description)) filled++;
+      if (window.bookFormRefresh) window.bookFormRefresh();
       say((filled ? 'Rellené ' + filled + ' campo' + (filled === 1 ? '' : 's') : 'Encontrado, pero los campos ya tenían datos')
-        + ' (fuente: ' + data.sources.join(', ') + '). Revisa sobre todo el apellido: con dos apellidos no se puede adivinar.');
+        + ' (fuente: ' + data.sources.join(', ') + '). Revisa sobre todo el apellido (con dos apellidos no se puede adivinar) y los avisos de autor y editorial: si sugieren uno existente, úsalo.');
     } catch (e) {
       say('Error de conexión consultando el ISBN.', true);
     } finally {

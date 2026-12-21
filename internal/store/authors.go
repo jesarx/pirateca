@@ -98,11 +98,19 @@ func (s *Store) GetOrCreateAuthor(ctx context.Context, name, lastName string) (*
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
+	name, lastName = CleanName(name), CleanName(lastName)
+
+	// Coincidencia sin distinguir mayúsculas, acentos ni espacios: «garcia
+	// marquez» encuentra a «García Márquez» en vez de crear un duplicado.
+	// Si ya había duplicados, se queda con el que tiene más libros.
 	var a Author
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, COALESCE(name, ''), last_name, slug
-		FROM authors
-		WHERE COALESCE(name, '') = $1 AND last_name = $2`, name, lastName,
+		SELECT a.id, COALESCE(a.name, ''), a.last_name, a.slug
+		FROM authors a
+		WHERE `+foldSQL("COALESCE(a.name, '')")+` = `+foldSQL("$1")+`
+		  AND `+foldSQL("a.last_name")+` = `+foldSQL("$2")+`
+		ORDER BY (SELECT count(*) FROM books b WHERE b.auth_id = a.id OR b.auth2_id = a.id) DESC, a.id
+		LIMIT 1`, name, lastName,
 	).Scan(&a.ID, &a.Name, &a.LastName, &a.Slug)
 	if err == nil {
 		return &a, nil
@@ -215,4 +223,36 @@ func (s *Store) GetAuthorBySlug(ctx context.Context, slug string) (*Author, erro
 		return nil, err
 	}
 	return &a, nil
+}
+
+// AuthorChoice es un autor existente para el autocompletado del
+// formulario de libros.
+type AuthorChoice struct {
+	Name     string `json:"n"`
+	LastName string `json:"l"`
+	Books    int    `json:"b"`
+}
+
+// ListAuthorChoices devuelve todos los autores con su número de libros.
+func (s *Store) ListAuthorChoices(ctx context.Context) ([]AuthorChoice, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT COALESCE(a.name, ''), a.last_name,
+		       (SELECT count(*) FROM books b WHERE b.auth_id = a.id OR b.auth2_id = a.id)
+		FROM authors a
+		ORDER BY a.last_name, a.name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AuthorChoice{}
+	for rows.Next() {
+		var c AuthorChoice
+		if err := rows.Scan(&c.Name, &c.LastName, &c.Books); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }

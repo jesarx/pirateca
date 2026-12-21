@@ -249,6 +249,17 @@ func (app *application) flushVisits(ctx context.Context) {
 		}
 	}
 
+	if counts := app.bookViews.drain(); counts != nil {
+		if err := app.store.RecordBookViews(ctx, counts); err != nil {
+			app.logger.Error("failed to flush book views", "error", err.Error())
+			app.bookViews.mu.Lock()
+			for key, n := range counts {
+				app.bookViews.counts[key] += n
+			}
+			app.bookViews.mu.Unlock()
+		}
+	}
+
 	app.flushCountries(ctx)
 
 	if counts, hits := app.referrers.drain(); counts != nil || hits != nil {
@@ -288,7 +299,7 @@ func (app *application) startVisitFlusher(ctx context.Context) {
 // estáticos, descargas, admin, health y bots evidentes.
 func (app *application) countVisits(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && isPublicPage(r.URL.Path) && !looksLikeBot(r.UserAgent()) {
+		if r.Method == http.MethodGet && isPublicPage(r.URL.Path) && app.countable(r) {
 			app.visits.add()
 
 			// De dónde llegó: solo enlaces externos, la navegación
@@ -307,7 +318,7 @@ func (app *application) countVisits(next http.Handler) http.Handler {
 			case isOnionRequest(r):
 				app.countries.addCountry(torCountry)
 			default:
-				if country := countryFromHeaders(r); country != "" {
+				if country := app.countryFromHeaders(r); country != "" {
 					app.countries.addCountry(country)
 				} else if ip := clientIP(r); ip != "" {
 					app.countries.addIP(ip)
@@ -332,12 +343,47 @@ func isPublicPage(path string) bool {
 	return false
 }
 
+// countable decide si una petición cuenta para las estadísticas (visitas,
+// países, descargas): la de una persona leyendo, no la de un programa ni
+// la tuya.
+//
+//   - Tus propias visitas con la sesión de admin abierta no cuentan.
+//   - Los bots que se anuncian como tales (User-Agent) no cuentan.
+//   - Los navegadores reales SIEMPRE mandan Accept-Language (Chrome,
+//     Firefox, Safari, Tor Browser, los de móvil). Los scrapers que se
+//     disfrazan con un User-Agent de navegador casi nunca la mandan, y
+//     eran los que inflaban las visitas desde centros de datos de
+//     Estados Unidos (Google Cloud, AWS…).
+//   - Las precargas especulativas del navegador (prefetch/prerender) no
+//     son visitas: la persona puede no abrir nunca esa página.
+func (app *application) countable(r *http.Request) bool {
+	if looksLikeBot(r.UserAgent()) || r.Header.Get("Accept-Language") == "" {
+		return false
+	}
+	if p := strings.ToLower(r.Header.Get("Sec-Purpose") + r.Header.Get("Purpose")); strings.Contains(p, "prefetch") || strings.Contains(p, "prerender") {
+		return false
+	}
+	return !app.isAuthenticated(r)
+}
+
+// botMarkers son fragmentos de User-Agent de programas: buscadores,
+// scrapers, librerías HTTP, monitores y vistas previas de enlaces.
+var botMarkers = []string{
+	"bot", "crawl", "spider", "slurp", "scrap", "fetch", "archiv", "headless",
+	"curl", "wget", "python", "go-http", "java/", "okhttp", "axios", "node",
+	"libwww", "httpclient", "http-client", "aiohttp", "httpx", "guzzle",
+	"phantom", "selenium", "puppeteer", "playwright", "lighthouse",
+	"pagespeed", "gtmetrix", "pingdom", "uptime", "monitor", "check",
+	"preview", "facebookexternalhit", "whatsapp", "embedly", "nutch",
+	"zgrab", "masscan", "censys", "nmap", "scan", "dataprovider", "feed",
+}
+
 func looksLikeBot(ua string) bool {
 	if ua == "" {
 		return true
 	}
 	ua = strings.ToLower(ua)
-	for _, marker := range []string{"bot", "crawl", "spider", "slurp", "curl", "wget", "python-requests", "headless"} {
+	for _, marker := range botMarkers {
 		if strings.Contains(ua, marker) {
 			return true
 		}

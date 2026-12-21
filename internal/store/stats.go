@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"time"
 
 	"github.com/lib/pq"
@@ -150,6 +151,117 @@ func (s *Store) RecordDownloads(ctx context.Context, counts map[DayFile]int64) e
 		ON CONFLICT (day, filename) DO UPDATE SET count = downloads.count + EXCLUDED.count`,
 		pq.Array(days), pq.Array(files), pq.Array(ns))
 	return err
+}
+
+// RecordBookViews vuelca las vistas de páginas de libros ((día, filename)
+// → n), igual que RecordDownloads: una sola sentencia atómica.
+func (s *Store) RecordBookViews(ctx context.Context, counts map[DayFile]int64) error {
+	var days, files []string
+	var ns []int64
+	for key, n := range counts {
+		if n > 0 {
+			days = append(days, key.Day.Format("2006-01-02"))
+			files = append(files, key.Filename)
+			ns = append(ns, n)
+		}
+	}
+	if len(days) == 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, flushTimeout)
+	defer cancel()
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO book_views (day, filename, count)
+		SELECT * FROM unnest($1::date[], $2::text[], $3::bigint[])
+		ON CONFLICT (day, filename) DO UPDATE SET count = book_views.count + EXCLUDED.count`,
+		pq.Array(days), pq.Array(files), pq.Array(ns))
+	return err
+}
+
+// BookStats son las estadísticas de un libro para el admin.
+type BookStats struct {
+	Downloads DownloadStats
+	Views     DownloadStats // mismas ventanas: hoy, 7, 30 días y total
+	Daily     []BookDay     // últimos 30 días, con huecos en cero
+	Referrers []ReferrerHit // llegadas recientes desde otros sitios a su página
+	FirstView time.Time     // primer día con vistas registradas (cero si nunca)
+}
+
+type BookDay struct {
+	Day       time.Time
+	Downloads int64
+	Views     int64
+}
+
+// GetBookStats reúne descargas, vistas y orígenes de un libro.
+func (s *Store) GetBookStats(ctx context.Context, filename, path string) (BookStats, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	var bs BookStats
+	windows := `
+		SELECT
+			COALESCE(SUM(count) FILTER (WHERE day = CURRENT_DATE), 0),
+			COALESCE(SUM(count) FILTER (WHERE day > CURRENT_DATE - 7), 0),
+			COALESCE(SUM(count) FILTER (WHERE day > CURRENT_DATE - 30), 0),
+			COALESCE(SUM(count), 0)
+		FROM %s WHERE filename = $1`
+	d := &bs.Downloads
+	if err := s.db.QueryRowContext(ctx, fmt.Sprintf(windows, "downloads"), filename).
+		Scan(&d.Today, &d.Last7, &d.Last30, &d.Total); err != nil {
+		return bs, err
+	}
+	v := &bs.Views
+	if err := s.db.QueryRowContext(ctx, fmt.Sprintf(windows, "book_views"), filename).
+		Scan(&v.Today, &v.Last7, &v.Last30, &v.Total); err != nil {
+		return bs, err
+	}
+	var first sql.NullTime
+	if err := s.db.QueryRowContext(ctx, `SELECT min(day) FROM book_views WHERE filename = $1`, filename).Scan(&first); err != nil {
+		return bs, err
+	}
+	if first.Valid {
+		bs.FirstView = first.Time
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT d::date,
+		       COALESCE((SELECT count FROM downloads WHERE day = d::date AND filename = $1), 0),
+		       COALESCE((SELECT count FROM book_views WHERE day = d::date AND filename = $1), 0)
+		FROM generate_series(CURRENT_DATE - 29, CURRENT_DATE, '1 day') AS d
+		ORDER BY d`, filename)
+	if err != nil {
+		return bs, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var day BookDay
+		if err := rows.Scan(&day.Day, &day.Downloads, &day.Views); err != nil {
+			return bs, err
+		}
+		bs.Daily = append(bs.Daily, day)
+	}
+	if err := rows.Err(); err != nil {
+		return bs, err
+	}
+
+	hits, err := s.db.QueryContext(ctx, `
+		SELECT seen_at, host, url, path FROM referrer_hits
+		WHERE path = $1 ORDER BY seen_at DESC LIMIT 10`, path)
+	if err != nil {
+		return bs, err
+	}
+	defer hits.Close()
+	for hits.Next() {
+		var h ReferrerHit
+		if err := hits.Scan(&h.SeenAt, &h.Host, &h.URL, &h.Path); err != nil {
+			return bs, err
+		}
+		bs.Referrers = append(bs.Referrers, h)
+	}
+	return bs, hits.Err()
 }
 
 // DayFile identifica el acumulador de descargas de un archivo en un día.

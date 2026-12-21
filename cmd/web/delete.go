@@ -167,6 +167,7 @@ func (app *application) deleteBookHandler(w http.ResponseWriter, r *http.Request
 	step("Base de datos", detail, true, false)
 	if book.Filename != "" {
 		app.downloads.forget(book.Filename)
+		app.bookViews.forget(book.Filename)
 		coverSizes.Delete(book.Filename)
 	}
 

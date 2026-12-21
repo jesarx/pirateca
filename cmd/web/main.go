@@ -34,6 +34,7 @@ type config struct {
 		pass string
 	}
 	isbnGoogleKey string
+	countryHeader string
 }
 
 type application struct {
@@ -45,6 +46,7 @@ type application struct {
 	sessionSecret []byte
 	visits        *visitCounter
 	downloads     *downloadCounter
+	bookViews     *downloadCounter // vistas de la página de cada libro, por filename
 	referrers     *referrerCounter
 	countries     *countryCounter
 	transmission  *transmissionClient
@@ -73,6 +75,7 @@ func main() {
 	flag.StringVar(&cfg.transmission.user, "transmission-user", os.Getenv("PIRATECA_TRANSMISSION_USER"), "transmission-daemon RPC user")
 	flag.StringVar(&cfg.transmission.pass, "transmission-pass", os.Getenv("PIRATECA_TRANSMISSION_PASS"), "transmission-daemon RPC password")
 	flag.StringVar(&cfg.isbnGoogleKey, "google-books-key", os.Getenv("PIRATECA_GOOGLE_BOOKS_KEY"), "Optional Google Books API key for the ISBN autofill")
+	flag.StringVar(&cfg.countryHeader, "country-header", os.Getenv("PIRATECA_COUNTRY_HEADER"), "Header with the visitor's country set by a trusted proxy (e.g. CF-IPCountry behind Cloudflare); empty = resolve from the IP")
 	flag.Parse()
 	cfg.baseURL = strings.TrimRight(cfg.baseURL, "/")
 	// Se acepta con o sin esquema y barra final: por dentro se guarda
@@ -107,6 +110,7 @@ func main() {
 		sessionSecret: sessionSecret,
 		visits:        newVisitCounter(),
 		downloads:     newDownloadCounter(),
+		bookViews:     newDownloadCounter(),
 		referrers:     newReferrerCounter(),
 		countries:     newCountryCounter(),
 		transmission:  newTransmissionClient(cfg.transmission.url, cfg.transmission.user, cfg.transmission.pass),

@@ -42,6 +42,8 @@ type templateData struct {
 	Dash            *dashData
 	ShowNews        bool
 	TagCloud        []chartBar
+	FormOptions     *bookFormOptions
+	BookStats       *bookStatsView // solo con sesión de admin
 }
 
 // cssVersion cambia en cada arranque del proceso: rompe el caché de los
@@ -114,6 +116,13 @@ func (app *application) render(w http.ResponseWriter, r *http.Request, status in
 		return
 	}
 
+	// Con la sesión de admin la página trae datos privados (estadísticas,
+	// enlaces de edición): que ningún caché intermedio ni el navegador la
+	// guarde y se la muestre a otra persona.
+	if data.IsAuthenticated {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Add("Vary", "Cookie")
+	}
 	w.WriteHeader(status)
 	buf.WriteTo(w)
 }

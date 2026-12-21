@@ -28,7 +28,7 @@ func testStore(t *testing.T) (*Store, *sql.DB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	for _, table := range []string{"downloads", "visits", "visitor_countries", "referrers", "referrer_hits"} {
+	for _, table := range []string{"downloads", "visits", "visitor_countries", "referrers", "referrer_hits", "book_views"} {
 		if _, err := db.Exec("DELETE FROM " + table); err != nil {
 			t.Fatal(err)
 		}
@@ -194,5 +194,130 @@ func TestRecordReferrers(t *testing.T) {
 	db.QueryRow(`SELECT COUNT(*), MIN(seen_at) FROM referrer_hits`).Scan(&n, &gotSeen)
 	if n != 2 || !gotSeen.Equal(seen) {
 		t.Errorf("hits = %d, seen_at = %v; want 2, %v", n, gotSeen, seen)
+	}
+}
+
+// TestLookupCountries comprueba la búsqueda de rangos con datos sintéticos
+// (el mismo formato que carga deploy/import-geoip.sh). Usa rangos de
+// documentación (RFC 5737 / RFC 3849) que no existen en DB-IP.
+func TestLookupCountries(t *testing.T) {
+	s, db := testStore(t)
+	cleanup := func() {
+		db.Exec(`DELETE FROM ip_country_ranges WHERE start_ip << '192.0.2.0/24' OR start_ip << '198.51.100.0/24' OR start_ip << '2001:db8::/32'`)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	if _, err := db.Exec(`INSERT INTO ip_country_ranges (start_ip, end_ip, country) VALUES
+		('192.0.2.0','192.0.2.127','MX'),
+		('192.0.2.128','192.0.2.255','AR'),
+		('198.51.100.0','198.51.100.255','US'),
+		('2001:db8::','2001:db8::ffff','ES')`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.LookupCountries(context.Background(), []string{"192.0.2.5", "192.0.2.200", "198.51.100.7", "2001:db8::1", "192.0.2.127", "203.0.113.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"192.0.2.5": "MX", "192.0.2.200": "AR", "198.51.100.7": "US", "2001:db8::1": "ES", "192.0.2.127": "MX"}
+	for ip, c := range want {
+		if got[ip] != c {
+			t.Errorf("%s: %q, se esperaba %q", ip, got[ip], c)
+		}
+	}
+	if c := got["203.0.113.1"]; c != "" {
+		t.Errorf("203.0.113.1 no está en ningún rango, dio %q", c)
+	}
+}
+
+// TestGetOrCreateIgnoresAccentsAndCase: escribir un autor o editorial sin
+// acentos o con otras mayúsculas reutiliza el existente.
+func TestGetOrCreateIgnoresAccentsAndCase(t *testing.T) {
+	s, db := testStore(t)
+	ctx := context.Background()
+	cleanup := func() {
+		db.Exec(`DELETE FROM authors WHERE unaccent(lower(last_name)) = 'prueba marquez'`)
+		db.Exec(`DELETE FROM publishers WHERE unaccent(lower(name)) = 'editorial prueba'`)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+
+	a1, err := s.GetOrCreateAuthor(ctx, "Gabriel", "Prueba Márquez")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2, err := s.GetOrCreateAuthor(ctx, " gabriel ", "prueba  marquez")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a1.ID != a2.ID || a2.LastName != "Prueba Márquez" {
+		t.Errorf("se creó otro autor: %+v vs %+v", a1, a2)
+	}
+	a3, err := s.GetOrCreateAuthor(ctx, "Gabriela", "Prueba Márquez")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a3.ID == a1.ID {
+		t.Error("un nombre distinto debe ser otro autor")
+	}
+
+	p1, err := s.GetOrCreatePublisher(ctx, "Editorial Prueba")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := s.GetOrCreatePublisher(ctx, "EDITORIAL PRUEBA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.ID != p2.ID {
+		t.Errorf("se creó otra editorial: %d vs %d", p1.ID, p2.ID)
+	}
+}
+
+func TestBookStats(t *testing.T) {
+	s, db := testStore(t)
+	ctx := context.Background()
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	if err := s.RecordBookViews(ctx, map[DayFile]int64{
+		{Day: today, Filename: "libro_a"}:                     5,
+		{Day: today.AddDate(0, 0, -3), Filename: "libro_a"}:   2,
+		{Day: today.AddDate(0, 0, -100), Filename: "libro_a"}: 7,
+		{Day: today, Filename: "otro"}:                        9,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Un segundo volcado suma, no reemplaza.
+	if err := s.RecordBookViews(ctx, map[DayFile]int64{{Day: today, Filename: "libro_a"}: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordDownloads(ctx, map[DayFile]int64{{Day: today, Filename: "libro_a"}: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO referrer_hits (host, url, path) VALUES
+		('www.google.com', 'https://www.google.com/', '/books/libro-a'),
+		('reddit.com', 'https://reddit.com/r/x', '/books/otro')`); err != nil {
+		t.Fatal(err)
+	}
+
+	bs, err := s.GetBookStats(ctx, "libro_a", "/books/libro-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bs.Views.Today != 6 || bs.Views.Last7 != 8 || bs.Views.Total != 15 {
+		t.Errorf("vistas = %+v", bs.Views)
+	}
+	if bs.Downloads.Today != 3 || bs.Downloads.Total != 3 {
+		t.Errorf("descargas = %+v", bs.Downloads)
+	}
+	if len(bs.Daily) != 30 {
+		t.Fatalf("serie de %d días, se esperaban 30", len(bs.Daily))
+	}
+	if last := bs.Daily[29]; last.Views != 6 || last.Downloads != 3 {
+		t.Errorf("último día = %+v", last)
+	}
+	if len(bs.Referrers) != 1 || bs.Referrers[0].Host != "www.google.com" {
+		t.Errorf("referrers = %+v", bs.Referrers)
+	}
+	if bs.FirstView.IsZero() {
+		t.Error("falta la fecha de la primera vista")
 	}
 }

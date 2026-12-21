@@ -283,6 +283,12 @@ func (s *Store) DeleteBook(ctx context.Context, id int64, filename string) error
 			  AND NOT EXISTS (SELECT 1 FROM books WHERE filename = $1)`, filename); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM book_views
+			WHERE filename = $1
+			  AND NOT EXISTS (SELECT 1 FROM books WHERE filename = $1)`, filename); err != nil {
+			return err
+		}
 	}
 
 	return tx.Commit()

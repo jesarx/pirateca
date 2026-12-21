@@ -89,7 +89,7 @@ func (app *application) servePdf(w http.ResponseWriter, r *http.Request) {
 	// Las peticiones HEAD solo preguntan por el archivo, no lo bajan.
 	var onServe func(string)
 	if rng := r.Header.Get("Range"); r.Method == http.MethodGet && (rng == "" || strings.HasPrefix(rng, "bytes=0-")) {
-		if !looksLikeBot(r.UserAgent()) {
+		if app.countable(r) {
 			onServe = func(fileName string) {
 				app.downloads.add(strings.TrimSuffix(fileName, ".pdf"))
 			}
