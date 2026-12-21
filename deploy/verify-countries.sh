@@ -19,6 +19,7 @@
 set -euo pipefail
 
 DAYS="${1:-7}"
+[[ "$DAYS" =~ ^[0-9]+$ ]] || { echo "Uso: verify-countries.sh [DÍAS]" >&2; exit 1; }
 DB="${PIRATECA_DB:-pirateca}"
 LOGDIR="${PIRATECA_NGINX_LOGS:-/var/log/nginx}"
 
@@ -55,41 +56,36 @@ extract() {
 	}'
 }
 
-TMPF=$(mktemp)
-trap 'rm -f "$TMPF"' EXIT
-extract > "$TMPF"
-echo "==> $(wc -l < "$TMPF") páginas vistas en los logs"
-chmod 644 "$TMPF"
-
-sudo -u postgres psql -d "$DB" -q -v ON_ERROR_STOP=1 <<SQL
-CREATE TEMP TABLE hits (ip inet, bot boolean);
-\copy hits FROM '$TMPF'
-CREATE TEMP TABLE resolved AS
+# Las IPs pasan por una tubería directo a una tabla temporal: nunca se
+# escriben en un archivo.
+RESOLVE="CREATE TEMP TABLE resolved AS
 SELECT h.ip, h.bot,
        COALESCE((SELECT r.country FROM ip_country_ranges r
                  WHERE r.start_ip <= h.ip AND r.end_ip >= h.ip
                  ORDER BY r.start_ip DESC LIMIT 1), '??') AS country
-FROM hits h;
+FROM hits h;"
 
-\echo
-\echo '=== 1. Países según nginx (top 15) ==='
-SELECT country,
-       count(*)                          AS todas,
-       count(*) FILTER (WHERE NOT bot)   AS sin_bots_declarados,
+Q1="SELECT country,
+       count(*)                                  AS todas,
+       count(*) FILTER (WHERE NOT bot)           AS sin_bots_declarados,
        count(DISTINCT ip) FILTER (WHERE NOT bot) AS ips_distintas
-FROM resolved GROUP BY country ORDER BY sin_bots_declarados DESC LIMIT 15;
+FROM resolved GROUP BY country ORDER BY sin_bots_declarados DESC LIMIT 15;"
 
-\echo
-\echo '=== 2. Países según el dashboard, mismo periodo (top 15) ==='
-SELECT country, sum(count) AS visitas
+Q2="SELECT country, sum(count) AS visitas
 FROM visitor_countries
 WHERE day > current_date - $DAYS
-GROUP BY country ORDER BY visitas DESC LIMIT 15;
+GROUP BY country ORDER BY visitas DESC LIMIT 15;"
 
-\echo
-\echo '=== 3. Redes /24 con más páginas (sin bots declarados) ==='
-SELECT set_masklen(ip::cidr, CASE WHEN family(ip) = 4 THEN 24 ELSE 48 END) AS red,
+Q3="SELECT set_masklen(ip::cidr, CASE WHEN family(ip) = 4 THEN 24 ELSE 48 END) AS red,
        country, count(*) AS paginas
 FROM resolved WHERE NOT bot
-GROUP BY 1, 2 ORDER BY paginas DESC LIMIT 20;
-SQL
+GROUP BY 1, 2 ORDER BY paginas DESC LIMIT 20;"
+
+echo "==> Calculando…"
+extract | sudo -u postgres psql -d "$DB" -X -q -v ON_ERROR_STOP=1 -P footer=off \
+	-c "CREATE TEMP TABLE hits (ip inet, bot boolean);" \
+	-c '\copy hits FROM pstdin' \
+	-c "$RESOLVE" \
+	-c '\echo' -c '\echo === 1. Países según nginx (top 15) ===' -c "$Q1" \
+	-c '\echo' -c '\echo === 2. Países según el dashboard, mismo periodo (top 15) ===' -c "$Q2" \
+	-c '\echo' -c '\echo === 3. Redes /24 con más páginas (sin bots declarados) ===' -c "$Q3"

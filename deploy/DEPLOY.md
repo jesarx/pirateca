@@ -165,6 +165,15 @@ nginx (cruza las IPs en una tabla temporal, no guarda ninguna):
 sudo bash deploy/verify-countries.sh      # últimos 7 días
 ```
 
+Para recalcular desde los logs de nginx las visitas, países y descargas
+de días pasados que quedaron mal (vista previa primero; `--aplicar`
+respalda las tablas antes de reemplazar):
+
+```sh
+sudo bash deploy/rebuild-stats.sh
+sudo bash deploy/rebuild-stats.sh --aplicar DESDE HASTA   # fechas AAAA-MM-DD
+```
+
 ## 6. Servicio systemd
 
 ```sh
