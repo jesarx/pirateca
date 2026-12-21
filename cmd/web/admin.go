@@ -203,11 +203,11 @@ func parseBookForm(r *http.Request) bookForm {
 		Title:          strings.TrimSpace(r.PostFormValue("title")),
 		ShortTitle:     strings.TrimSpace(r.PostFormValue("short_title")),
 		TagsRaw:        strings.TrimSpace(r.PostFormValue("tags")),
-		AuthorName:     strings.TrimSpace(r.PostFormValue("author_name")),
-		AuthorLastName: strings.TrimSpace(r.PostFormValue("author_last_name")),
-		Author2Name:    strings.TrimSpace(r.PostFormValue("author2_name")),
-		Author2LastNm:  strings.TrimSpace(r.PostFormValue("author2_last_name")),
-		PublisherName:  strings.TrimSpace(r.PostFormValue("publisher_name")),
+		AuthorName:     store.CleanName(r.PostFormValue("author_name")),
+		AuthorLastName: store.CleanName(r.PostFormValue("author_last_name")),
+		Author2Name:    store.CleanName(r.PostFormValue("author2_name")),
+		Author2LastNm:  store.CleanName(r.PostFormValue("author2_last_name")),
+		PublisherName:  store.CleanName(r.PostFormValue("publisher_name")),
 		ISBN:           strings.TrimSpace(r.PostFormValue("isbn")),
 		Description:    strings.TrimSpace(r.PostFormValue("description")),
 		ExternalLink:   strings.TrimSpace(r.PostFormValue("external_link")),
@@ -280,6 +280,7 @@ const filesLostNotice = "Corrige lo marcado en rojo y vuelve a seleccionar el PD
 func (app *application) newBookFormHandler(w http.ResponseWriter, r *http.Request) {
 	data := app.newTemplateData(r)
 	data.Form = bookForm{DirDwl: true, Errors: map[string]string{}}
+	data.FormOptions = app.bookFormOptions(r)
 	app.render(w, r, http.StatusOK, "book-form.html", data)
 }
 
@@ -294,10 +295,12 @@ func (app *application) createBookHandler(w http.ResponseWriter, r *http.Request
 	renderForm := func(status int) {
 		data := app.newTemplateData(r)
 		data.Form = form
+		data.FormOptions = app.bookFormOptions(r)
 		app.render(w, r, status, "book-form.html", data)
 	}
 
 	form.validate()
+	app.canonicalizeTags(r, &form)
 	form.validateUploads(r)
 	if len(form.Errors) > 0 {
 		form.Errors["general"] = filesLostNotice
@@ -438,6 +441,7 @@ func (app *application) editBookFormHandler(w http.ResponseWriter, r *http.Reque
 
 	data := app.newTemplateData(r)
 	data.Form = form
+	data.FormOptions = app.bookFormOptions(r)
 	app.render(w, r, http.StatusOK, "book-form.html", data)
 }
 
@@ -463,10 +467,12 @@ func (app *application) updateBookHandler(w http.ResponseWriter, r *http.Request
 	renderForm := func(status int) {
 		data := app.newTemplateData(r)
 		data.Form = form
+		data.FormOptions = app.bookFormOptions(r)
 		app.render(w, r, status, "book-form.html", data)
 	}
 
 	form.validate()
+	app.canonicalizeTags(r, &form)
 	// Un PDF en edición solo se acepta si el libro no tiene uno en disco
 	// (p. ej. se publicó sin él): el PDF publicado es inmutable porque su
 	// torrent ya circula.

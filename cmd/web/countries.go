@@ -6,22 +6,27 @@ import (
 	"strings"
 )
 
-// clientIP obtiene la IP real del visitante. El servicio escucha solo en
-// 127.0.0.1 detrás de nginx, así que las cabeceras que pone el proxy son
-// de fiar; si algún día se expusiera directo, r.RemoteAddr sigue siendo
-// el respaldo.
+// clientIP obtiene la IP real del visitante.
+//
+// El servicio escucha solo en 127.0.0.1 detrás de nginx, que pone
+// X-Real-IP con la IP de la conexión TCP ($remote_addr): esa es la única
+// de fiar. X-Forwarded-For NO lo es por el principio: nginx AÑADE la IP
+// real al final de lo que mande el cliente ($proxy_add_x_forwarded_for),
+// así que el primer elemento lo puede inventar cualquiera. Antes se
+// tomaba ese primero, y un scraper que mande IPs al azar en esa cabecera
+// "visitaba" desde Estados Unidos o China, que tienen la mayor parte de
+// las direcciones IPv4 del mundo.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// El primero de la lista es el cliente original.
-		if first, _, found := strings.Cut(xff, ","); found {
-			xff = first
-		}
-		if ip := net.ParseIP(strings.TrimSpace(xff)); ip != nil {
+	if real := strings.TrimSpace(r.Header.Get("X-Real-IP")); real != "" {
+		if ip := net.ParseIP(real); ip != nil {
 			return ip.String()
 		}
 	}
-	if real := strings.TrimSpace(r.Header.Get("X-Real-IP")); real != "" {
-		if ip := net.ParseIP(real); ip != nil {
+	// Respaldo si el proxy no pone X-Real-IP: el ÚLTIMO elemento de
+	// X-Forwarded-For es el que añadió nuestro propio proxy.
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		if ip := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); ip != nil {
 			return ip.String()
 		}
 	}
@@ -35,15 +40,19 @@ func clientIP(r *http.Request) string {
 	return ""
 }
 
-// countryFromHeaders lee el país si el proxy ya lo resolvió (Cloudflare
-// manda CF-IPCountry). Ahorra el lookup contra la base de rangos.
-func countryFromHeaders(r *http.Request) string {
-	for _, h := range []string{"CF-IPCountry", "X-Country-Code"} {
-		if v := strings.TrimSpace(r.Header.Get(h)); len(v) == 2 {
-			v = strings.ToUpper(v)
-			if v != "XX" && v != "T1" { // desconocido / red Tor
-				return v
-			}
+// countryFromHeaders lee el país si un proxy de confianza ya lo resolvió
+// (Cloudflare manda CF-IPCountry). Solo se usa si se configuró
+// explícitamente con -country-header / PIRATECA_COUNTRY_HEADER: sin un
+// proxy así delante, esa cabecera la manda (o la inventa) el cliente.
+func (app *application) countryFromHeaders(r *http.Request) string {
+	h := app.config.countryHeader
+	if h == "" {
+		return ""
+	}
+	if v := strings.TrimSpace(r.Header.Get(h)); len(v) == 2 {
+		v = strings.ToUpper(v)
+		if v != "XX" && v != "T1" { // desconocido / red Tor
+			return v
 		}
 	}
 	return ""
@@ -95,6 +104,11 @@ var countryNames = map[string]string{
 	"CN": "China", "JP": "Japón", "KR": "Corea del Sur", "IN": "India",
 	"ID": "Indonesia", "PH": "Filipinas", "VN": "Vietnam", "TH": "Tailandia",
 	"AU": "Australia", "NZ": "Nueva Zelanda",
+	"SG": "Singapur", "HK": "Hong Kong", "TW": "Taiwán", "MY": "Malasia",
+	"PK": "Pakistán", "BD": "Bangladés", "SA": "Arabia Saudita", "AE": "Emiratos Árabes Unidos",
+	"IR": "Irán", "IQ": "Irak", "LU": "Luxemburgo", "LT": "Lituania", "LV": "Letonia",
+	"EE": "Estonia", "BG": "Bulgaria", "RS": "Serbia", "HR": "Croacia", "SK": "Eslovaquia",
+	"SI": "Eslovenia", "IS": "Islandia", "MD": "Moldavia", "BY": "Bielorrusia", "KZ": "Kazajistán",
 	"MA": "Marruecos", "DZ": "Argelia", "EG": "Egipto", "ZA": "Sudáfrica",
 	"NG": "Nigeria", "KE": "Kenia",
 	"??":       "Sin identificar",

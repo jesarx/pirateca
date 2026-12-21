@@ -73,14 +73,15 @@ sudo -u postgres psql -d pirateca -f migrations/000016_create_visits.up.sql
 sudo -u postgres psql -d pirateca -f migrations/000017_create_downloads.up.sql
 sudo -u postgres psql -d pirateca -f migrations/000018_create_referrers.up.sql
 sudo -u postgres psql -d pirateca -f migrations/000019_create_visitor_countries.up.sql
-sudo -u postgres psql -d pirateca -c "UPDATE schema_migrations SET version = 19, dirty = false;"
+sudo -u postgres psql -d pirateca -f migrations/000020_create_book_views.up.sql
+sudo -u postgres psql -d pirateca -c "UPDATE schema_migrations SET version = 20, dirty = false;"
 ```
 
 Dale permisos al usuario de la app sobre las tablas nuevas (usa el
 usuario de Postgres que tengas en el DSN):
 
 ```sh
-sudo -u postgres psql -d pirateca -c "GRANT ALL ON visits, downloads, referrers, referrer_hits, visitor_countries, ip_country_ranges TO TU_USUARIO_DE_DB;"
+sudo -u postgres psql -d pirateca -c "GRANT ALL ON visits, downloads, referrers, referrer_hits, visitor_countries, ip_country_ranges, book_views TO TU_USUARIO_DE_DB;"
 sudo -u postgres psql -d pirateca -c "GRANT USAGE, SELECT ON SEQUENCE referrer_hits_id_seq TO TU_USUARIO_DE_DB;"
 ```
 
@@ -151,6 +152,18 @@ sudo bash deploy/import-geoip.sh
 Se actualiza cada mes; con volver a correrlo una o dos veces al año
 basta. Las IPs de los visitantes **no se guardan nunca**: se resuelven a
 país en memoria y se descartan.
+
+La IP que se usa es la de la conexión (`X-Real-IP`, que pone nginx), no
+la primera de `X-Forwarded-For`, que el cliente puede inventar. Si algún
+día pones Cloudflare delante, define `PIRATECA_COUNTRY_HEADER=CF-IPCountry`
+para usar su país; sin un proxy así, esa cabecera no se lee.
+
+Para comprobar que los países del dashboard cuadran con los logs de
+nginx (cruza las IPs en una tabla temporal, no guarda ninguna):
+
+```sh
+sudo bash deploy/verify-countries.sh      # últimos 7 días
+```
 
 ## 6. Servicio systemd
 

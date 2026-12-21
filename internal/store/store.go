@@ -5,6 +5,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/lib/pq"
 )
@@ -27,4 +28,15 @@ func New(db *sql.DB) *Store {
 func isUniqueViolation(err error) bool {
 	var pqErr *pq.Error
 	return errors.As(err, &pqErr) && pqErr.Code == "23505"
+}
+
+// foldSQL envuelve una expresión SQL para compararla sin mayúsculas,
+// acentos ni espacios de más (requiere la extensión unaccent).
+func foldSQL(expr string) string {
+	return "lower(unaccent(regexp_replace(btrim(" + expr + "), '\\s+', ' ', 'g')))"
+}
+
+// CleanName quita espacios al principio y al final y junta los repetidos.
+func CleanName(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }

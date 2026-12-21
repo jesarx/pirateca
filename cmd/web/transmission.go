@@ -152,6 +152,11 @@ type transmissionTorrent struct {
 	PercentDone float64 `json:"percentDone"`
 	Error       int     `json:"error"`
 	ErrorString string  `json:"errorString"`
+	// Para las estadísticas del libro:
+	UploadedEver   int64   `json:"uploadedEver"`
+	UploadRatio    float64 `json:"uploadRatio"`
+	PeersConnected int     `json:"peersConnected"`
+	PeersGetting   int     `json:"peersGettingFromUs"`
 }
 
 // StatusLabel traduce el estado numérico de Transmission.
@@ -238,8 +243,9 @@ func (c *transmissionClient) findTorrent(ctx context.Context, hash string) (*tra
 		Torrents []transmissionTorrent `json:"torrents"`
 	}
 	err := c.call(ctx, "torrent-get", map[string]any{
-		"ids":    []string{hash},
-		"fields": []string{"hashString", "name", "status", "percentDone", "error", "errorString"},
+		"ids": []string{hash},
+		"fields": []string{"hashString", "name", "status", "percentDone", "error", "errorString",
+			"uploadedEver", "uploadRatio", "peersConnected", "peersGettingFromUs"},
 	}, &out)
 	if err != nil {
 		return nil, err
