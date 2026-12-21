@@ -8,6 +8,11 @@ import (
 	"github.com/lib/pq"
 )
 
+// flushTimeout es el límite para cada volcado de contadores. Como cada
+// volcado es atómico, agotarlo solo pospone el guardado al siguiente
+// flush (30 s después); nunca deja conteos a medias.
+const flushTimeout = 15 * time.Second
+
 type CatalogStats struct {
 	Books      int
 	Authors    int
@@ -49,23 +54,32 @@ type VisitStats struct {
 }
 
 // RecordVisits vuelca los contadores acumulados en memoria (día → n).
+//
+// Todos los días van en UNA sola sentencia, que es atómica: o se guardan
+// todos o ninguno. Así, si falla (p. ej. por timeout) y el flush
+// reintenta el lote completo, nada se cuenta dos veces. Ver flushTimeout.
 func (s *Store) RecordVisits(ctx context.Context, counts map[time.Time]int64) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
+	var days []string
+	var ns []int64
 	for day, n := range counts {
-		if n <= 0 {
-			continue
-		}
-		_, err := s.db.ExecContext(ctx, `
-			INSERT INTO visits (day, count) VALUES ($1, $2)
-			ON CONFLICT (day) DO UPDATE SET count = visits.count + EXCLUDED.count`,
-			day.Format("2006-01-02"), n)
-		if err != nil {
-			return err
+		if n > 0 {
+			days = append(days, day.Format("2006-01-02"))
+			ns = append(ns, n)
 		}
 	}
-	return nil
+	if len(days) == 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, flushTimeout)
+	defer cancel()
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO visits (day, count)
+		SELECT * FROM unnest($1::date[], $2::bigint[])
+		ON CONFLICT (day) DO UPDATE SET count = visits.count + EXCLUDED.count`,
+		pq.Array(days), pq.Array(ns))
+	return err
 }
 
 func (s *Store) GetVisitStats(ctx context.Context) (VisitStats, error) {
@@ -107,24 +121,35 @@ func (s *Store) GetVisitStats(ctx context.Context) (VisitStats, error) {
 }
 
 // RecordDownloads vuelca los contadores de descargas acumulados en
-// memoria ((día, filename) → n).
+// memoria ((día, filename) → n), en una sola sentencia atómica.
+//
+// Antes se hacía un INSERT por archivo: si el límite de tiempo se agotaba
+// a la mitad, los archivos ya escritos se volvían a sumar en el
+// reintento. Con la base lenta eso se repitió cada 30 segundos durante
+// días e infló las descargas a millones.
 func (s *Store) RecordDownloads(ctx context.Context, counts map[DayFile]int64) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
+	var days, files []string
+	var ns []int64
 	for key, n := range counts {
-		if n <= 0 {
-			continue
-		}
-		_, err := s.db.ExecContext(ctx, `
-			INSERT INTO downloads (day, filename, count) VALUES ($1, $2, $3)
-			ON CONFLICT (day, filename) DO UPDATE SET count = downloads.count + EXCLUDED.count`,
-			key.Day.Format("2006-01-02"), key.Filename, n)
-		if err != nil {
-			return err
+		if n > 0 {
+			days = append(days, key.Day.Format("2006-01-02"))
+			files = append(files, key.Filename)
+			ns = append(ns, n)
 		}
 	}
-	return nil
+	if len(days) == 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, flushTimeout)
+	defer cancel()
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO downloads (day, filename, count)
+		SELECT * FROM unnest($1::date[], $2::text[], $3::bigint[])
+		ON CONFLICT (day, filename) DO UPDATE SET count = downloads.count + EXCLUDED.count`,
+		pq.Array(days), pq.Array(files), pq.Array(ns))
+	return err
 }
 
 // DayFile identifica el acumulador de descargas de un archivo en un día.
@@ -252,23 +277,31 @@ func (s *Store) HasGeoIPData(ctx context.Context) (bool, error) {
 	return exists, err
 }
 
+// RecordCountries vuelca los contadores por país, en una sola sentencia
+// atómica (ver RecordDownloads).
 func (s *Store) RecordCountries(ctx context.Context, counts map[DayCountry]int64) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
+	var days, countries []string
+	var ns []int64
 	for key, n := range counts {
-		if n <= 0 {
-			continue
-		}
-		_, err := s.db.ExecContext(ctx, `
-			INSERT INTO visitor_countries (day, country, count) VALUES ($1, $2, $3)
-			ON CONFLICT (day, country) DO UPDATE SET count = visitor_countries.count + EXCLUDED.count`,
-			key.Day.Format("2006-01-02"), key.Country, n)
-		if err != nil {
-			return err
+		if n > 0 {
+			days = append(days, key.Day.Format("2006-01-02"))
+			countries = append(countries, key.Country)
+			ns = append(ns, n)
 		}
 	}
-	return nil
+	if len(days) == 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, flushTimeout)
+	defer cancel()
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO visitor_countries (day, country, count)
+		SELECT * FROM unnest($1::date[], $2::text[], $3::bigint[])
+		ON CONFLICT (day, country) DO UPDATE SET count = visitor_countries.count + EXCLUDED.count`,
+		pq.Array(days), pq.Array(countries), pq.Array(ns))
+	return err
 }
 
 // GetTopCountries devuelve los países con más visitas. Con days > 0 se
@@ -324,35 +357,61 @@ type ReferrerHit struct {
 // viejos se podan en cada flush para que la tabla no crezca sin fin.
 const maxReferrerHits = 500
 
-// RecordReferrers vuelca los contadores por host y los hits recientes.
+// RecordReferrers vuelca los contadores por host y los hits recientes en
+// UNA transacción: si algo falla no queda nada escrito, y el reintento no
+// duplica conteos ni hits.
 func (s *Store) RecordReferrers(ctx context.Context, counts map[DayHost]int64, hits []ReferrerHit) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
+	var days, hosts []string
+	var ns []int64
 	for key, n := range counts {
-		if n <= 0 {
-			continue
-		}
-		_, err := s.db.ExecContext(ctx, `
-			INSERT INTO referrers (day, host, count) VALUES ($1, $2, $3)
-			ON CONFLICT (day, host) DO UPDATE SET count = referrers.count + EXCLUDED.count`,
-			key.Day.Format("2006-01-02"), key.Host, n)
-		if err != nil {
-			return err
+		if n > 0 {
+			days = append(days, key.Day.Format("2006-01-02"))
+			hosts = append(hosts, key.Host)
+			ns = append(ns, n)
 		}
 	}
+	if len(days) == 0 && len(hits) == 0 {
+		return nil
+	}
 
-	for _, hit := range hits {
-		_, err := s.db.ExecContext(ctx, `
-			INSERT INTO referrer_hits (seen_at, host, url, path) VALUES ($1, $2, $3, $4)`,
-			hit.SeenAt, hit.Host, hit.URL, hit.Path)
+	ctx, cancel := context.WithTimeout(ctx, flushTimeout)
+	defer cancel()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if len(days) > 0 {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO referrers (day, host, count)
+			SELECT * FROM unnest($1::date[], $2::text[], $3::bigint[])
+			ON CONFLICT (day, host) DO UPDATE SET count = referrers.count + EXCLUDED.count`,
+			pq.Array(days), pq.Array(hosts), pq.Array(ns))
 		if err != nil {
 			return err
 		}
 	}
 
 	if len(hits) > 0 {
-		_, err := s.db.ExecContext(ctx, `
+		seen := make([]string, len(hits))
+		hitHosts := make([]string, len(hits))
+		urls := make([]string, len(hits))
+		paths := make([]string, len(hits))
+		for i, hit := range hits {
+			seen[i] = hit.SeenAt.UTC().Format(time.RFC3339Nano)
+			hitHosts[i], urls[i], paths[i] = hit.Host, hit.URL, hit.Path
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO referrer_hits (seen_at, host, url, path)
+			SELECT * FROM unnest($1::timestamptz[], $2::text[], $3::text[], $4::text[])`,
+			pq.Array(seen), pq.Array(hitHosts), pq.Array(urls), pq.Array(paths))
+		if err != nil {
+			return err
+		}
+
+		_, err = tx.ExecContext(ctx, `
 			DELETE FROM referrer_hits
 			WHERE id NOT IN (SELECT id FROM referrer_hits ORDER BY seen_at DESC, id DESC LIMIT $1)`,
 			maxReferrerHits)
@@ -361,7 +420,7 @@ func (s *Store) RecordReferrers(ctx context.Context, counts map[DayHost]int64, h
 		}
 	}
 
-	return nil
+	return tx.Commit()
 }
 
 // GetTopReferrers devuelve los orígenes con más visitas (histórico).

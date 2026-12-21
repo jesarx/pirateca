@@ -86,8 +86,9 @@ func (app *application) servePdf(w http.ResponseWriter, r *http.Request) {
 	// de descargas y navegadores piden el resto del archivo por rangos
 	// (cabecera Range) y cada trozo NO es una descarga nueva. El callback
 	// corre únicamente si el archivo existe.
+	// Las peticiones HEAD solo preguntan por el archivo, no lo bajan.
 	var onServe func(string)
-	if rng := r.Header.Get("Range"); rng == "" || strings.HasPrefix(rng, "bytes=0-") {
+	if rng := r.Header.Get("Range"); r.Method == http.MethodGet && (rng == "" || strings.HasPrefix(rng, "bytes=0-")) {
 		if !looksLikeBot(r.UserAgent()) {
 			onServe = func(fileName string) {
 				app.downloads.add(strings.TrimSuffix(fileName, ".pdf"))
